@@ -1,112 +1,77 @@
-# Deployment — Render with a persistent disk
+# Deployment
 
-The app runs as **one Node service**: Express serves the API and the built React app, and stores
-data in a SQLite file. That file must live on a persistent disk. Do **not** deploy this to a
-serverless host (Vercel, Netlify Functions) — their filesystems are ephemeral and tickets would
-disappear between requests.
+## Current deployment — Vercel + Neon Postgres
 
-## What you need
+- **Live URL:** https://bright-roots-dental-nu.vercel.app
+- **Vercel project:** `bright-roots-dental` (team `vijaya19`)
+- **Repository:** https://github.com/rvs218-sketch/bright-roots-dental-receptionist
+- **Database:** Neon Postgres (free plan), connected through the Vercel Neon integration.
+  `DATABASE_URL` is set by Vercel. The app uses Postgres when `DATABASE_URL` exists and SQLite
+  locally when it does not.
+- **Staff login:** username `staff`; the password is in the local, git-ignored
+  `server/.deploy-credentials.txt` (not in this document or the repository).
 
-- A Git repository containing this `dental-clinic` folder (use it as the repo root, or set Render's
-  **Root Directory** to `dental-clinic`).
-- A Render account with a plan that supports persistent disks. Render's free plan does not support
-  disks; use a paid instance type (check Render's current pricing before you start).
+### Vercel environment variables
 
-## 1. Generate the staff password hash
+| Variable | Value |
+|---|---|
+| `NODE_ENV` | `production` |
+| `COOKIE_SECURE` | `true` |
+| `TRUST_PROXY` | `true` |
+| `NODE_VERSION` | `24` |
+| `STAFF_USERNAME` | `staff` |
+| `STAFF_PASSWORD_HASH` | `scrypt$...` (secret) |
+| `SESSION_TTL_HOURS` | `8` |
+| `DATABASE_URL` | set by the Neon integration |
+| `GEMINI_API_KEY` | optional; leave unset to always use the clinic file |
 
-Never put a plain password in a committed file. From this folder:
+The private Blob store created during an earlier experiment is unused; it can be deleted from
+the Vercel dashboard.
 
-```
-node scripts/hash-password.mjs "choose-a-strong-password"
-```
-
-Copy the printed `scrypt$...` value. You will paste it as `STAFF_PASSWORD_HASH`.
-
-## 2. Create the Render Web Service
-
-1. New → **Web Service** → connect the repository.
-2. Runtime: **Node**.
-3. Build Command: `npm install && npm run build`
-4. Start Command: `npm start`
-5. Health Check Path: `/api/health`
-6. Instance type: one that supports disks.
-
-## 3. Add the persistent disk
-
-In the service's **Disks** tab:
-
-- Name: `clinic-data`
-- Mount Path: `/var/data`
-- Size: 1 GB (enough for this app)
-
-The app writes `clinic.db` into `DATA_DIR`. Set `DATA_DIR=/var/data` so it lands on the disk.
-
-You can also use the included `render.yaml` as a Blueprint (adjust the plan and region).
-
-## 4. Environment variables
-
-Set these in Render → Environment. Never commit them.
-
-| Variable | Value | Notes |
-|---|---|---|
-| `NODE_ENV` | `production` | Enables CSP, Secure cookies, proxy trust |
-| `HOST` | `0.0.0.0` | Render needs this |
-| `PORT` | `10000` | Render provides `PORT`; keep the app on it |
-| `TRUST_PROXY` | `true` | Correct client IPs behind Render's proxy |
-| `COOKIE_SECURE` | `true` | HTTPS only |
-| `DATA_DIR` | `/var/data` | Must match the disk mount |
-| `STAFF_USERNAME` | e.g. `staff` | Your choice |
-| `STAFF_PASSWORD_HASH` | `scrypt$...` | From step 1 |
-| `SESSION_TTL_HOURS` | `8` | Staff session lifetime |
-| `GEMINI_API_KEY` | optional | Leave unset to always use the clinic file |
-
-`APP_ORIGIN` is optional; set it to the public URL (e.g. `https://your-app.onrender.com`) if you
-want an extra origin check. The backend already enforces same-origin in production.
-
-## 5. First run and checks
-
-After the deploy finishes:
-
-1. Open `https://<your-app>.onrender.com/api/health` → `{"ok":true,...}`.
-2. Open `/` → patient chat works with no login.
-3. Open `/staff` → login form. Sign in with `STAFF_USERNAME` and the password you hashed.
-4. Ask an unknown question in patient chat, then refresh `/staff` → the ticket is there.
-5. Reply from `/staff`, then refresh the patient chat → the reply appears.
-
-## 6. Backups
-
-The disk is persistent, but take backups anyway.
-
-On the Render instance (Shell tab), from this folder with `DATA_DIR` set:
+### Deploying an update
 
 ```
-npm run backup
+git push                 # Git integration deploys, or:
+npx vercel --prod --yes
 ```
 
-This uses SQLite `VACUUM INTO` to write `$DATA_DIR/backups/clinic-<timestamp>.db` (for example
-`/var/data/backups/...`, which is on the persistent disk) and keeps the last 7.
-Download the file from the disk, or copy it off the instance.
+### Backups (Neon)
 
-Restore:
+Use the Neon dashboard (branch/backup or SQL editor) or `pg_dump` with `DATABASE_URL`. The
+`npm run backup` script is for the local SQLite file only.
 
-1. Stop the service.
-2. Replace `/var/data/clinic.db` with the backup file (keep the name `clinic.db`).
-3. Start the service and check `/api/health` and `/staff`.
+### Verify
 
-Because `backups/` and `*.db` are git-ignored, they never reach the repository.
+```
+BASE_URL=https://bright-roots-dental-nu.vercel.app ENV_FILE=server/.deploy-credentials.txt node scripts/live-check.mjs
+```
 
-## 7. Updating staff credentials
+---
 
-Change `STAFF_PASSWORD_HASH` in Render and redeploy. The server updates the staff row on startup.
-Existing staff sessions remain valid until they expire (`SESSION_TTL_HOURS`); use **Log out** or
-restart the service to clear them immediately.
+## Alternative — Render with a persistent disk (SQLite)
 
-## Security notes for this deployment
+The app also runs as a single Node service with a SQLite file on a persistent disk. Do not use a
+serverless filesystem for that version; tickets would reset.
 
-- Staff APIs require a valid server-side session. Hiding `/staff` in the browser is not the
-  protection; the API returns `401` without a session.
-- Patient chats are protected by a per-conversation random token stored in the browser and hashed in
-  the database. A session id alone cannot read a conversation.
+1. Put this folder in a Git repository (root, or set Render's Root Directory to `dental-clinic`).
+2. Generate a staff hash: `node scripts/hash-password.mjs "your-strong-password"`.
+3. Render → New → Web Service → Node.
+   - Build: `npm install && npm run build`
+   - Start: `npm start`
+   - Health check: `/api/health`
+   - Instance type that supports persistent disks (Render's free plan does not).
+4. Add a disk at `/var/data` (1 GB) and set `DATA_DIR=/var/data`.
+5. Environment: `NODE_ENV=production`, `HOST=0.0.0.0`, `PORT=10000`, `TRUST_PROXY=true`,
+   `COOKIE_SECURE=true`, `STAFF_USERNAME`, `STAFF_PASSWORD_HASH`, `SESSION_TTL_HOURS=8`.
+   Leave `DATABASE_URL` unset so the app uses SQLite on the disk. Do **not** set `BLOB_STORE_ID`.
+6. `render.yaml` is included as a Blueprint (adjust plan/region).
+7. Backups: `npm run backup` writes to `$DATA_DIR/backups` (persistent), keeping 7. Restore by
+   stopping the service, replacing `/var/data/clinic.db`, and starting it again.
+
+## Security notes
+
+- Staff APIs require a server-side session; hiding `/staff` is not the protection.
+- Patient chats use a per-conversation random token, hashed in the database.
 - Cookies are `HttpOnly`, `SameSite=Strict`, and `Secure` in production.
-- The SQLite file contains patient messages. Protect the disk and backups like any other patient
-  record; use the host's disk encryption and access controls.
+- The database contains patient messages. Protect the Neon credentials and the local
+  `.env.local` / `server/.env`; never commit them.

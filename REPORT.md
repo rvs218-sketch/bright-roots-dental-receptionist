@@ -181,6 +181,26 @@ Clinic data now comes from the supplied `Frontdesk/clinic-data.json` (Bright Roo
   off for HTTP testing.
 - No audit trail of who viewed which ticket.
 
+## Live deployment (6 Dec 2026)
+
+- **URL:** https://bright-roots-dental-nu.vercel.app
+- **Host:** Vercel (project `bright-roots-dental`)
+- **Database:** Neon Postgres free plan via the Vercel Neon integration (`DATABASE_URL`). Local
+  development still uses the SQLite file; the DB adapter selects Postgres when `DATABASE_URL` is set.
+- **Staff login:** username `staff`; password in the git-ignored `server/.deploy-credentials.txt`.
+
+### Live verification (real requests)
+
+| Check | Result |
+|---|---|
+| Patient chat, clinic-file answers, Invisalign ticket, pain safety, emergency, discount | 12/12 |
+| Staff login, ticket list, staff reply, ticket resolution | 5/5 |
+| Live UI at 375: answers shown, clinic-file label, staff dashboard, no sideways scroll | 6/6 |
+
+The first Vercel attempt stored SQLite in Vercel Blob; because Vercel runs multiple function
+instances, a reply could be written on one instance and the chat reload could read an older copy,
+so answers appeared missing. Neon Postgres provides one shared database and fixed it.
+
 ## Claims ledger
 
 - 25/25 API checks pass — `node scripts/verify-phase2.mjs`

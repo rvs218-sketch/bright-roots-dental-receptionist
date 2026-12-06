@@ -6,7 +6,7 @@ Patient chat at `/`, protected staff dashboard at `/staff`. Answers come only fr
 ## Stack
 
 - Client: React 19, Vite 6, Tailwind CSS 4, React Router 7
-- Server: Node.js + Express 4, SQLite via Node's built-in `node:sqlite`
+- Server: Node.js + Express 4, SQLite locally (`node:sqlite`) and Postgres (Neon) on Vercel
 - Workspaces: one install covers `client/` and `server/`
 
 ## Setup
@@ -79,6 +79,8 @@ npm run test:samples      # the 8 sample questions
 npm run test:persistence  # SQLite survives a server restart (temp DATA_DIR)
 npm run test:contrast     # 375px layout + light/dark contrast (headless Edge)
 npm run test:browser      # real UI end-to-end (headless Edge)
+node scripts/live-check.mjs      # live API (set BASE_URL + ENV_FILE)
+node scripts/live-ui-check.mjs   # live UI at 375px (headless Edge)
 ```
 
 The sample test reads `Desktop/Frontdesk/sample-questions.json`; override with `SAMPLE_PATH`.
@@ -94,8 +96,10 @@ database files are git-ignored.
 
 ## Deploy
 
-See `DEPLOYMENT.md`. The app needs a host with a **persistent disk** (Render example included);
-serverless filesystems cannot keep the SQLite database.
+Current production: **Vercel + Neon Postgres** — https://bright-roots-dental-nu.vercel.app
+
+See `DEPLOYMENT.md`. Local development uses a SQLite file; on Vercel the app uses the
+`DATABASE_URL` provided by Neon. A Render persistent-disk option is also documented.
 
 ## Notes
 

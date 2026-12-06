@@ -66,3 +66,12 @@
 - Updated existing tests for auth + patient tokens: staff 25/25, samples 29/29, contrast 26/26, browser 20/20
 - Added `server/.env.example`, `DEPLOYMENT.md`, `render.yaml`; `.gitignore` covers `.env`, `*.db`, `backups/`
 - Local `server/.env` generated with a random staff password (git-ignored; not printed)
+
+## Live Vercel deployment (6 Dec 2026)
+- Deployed Vercel project right-roots-dental; public URL https://bright-roots-dental-nu.vercel.app
+- First attempt used Blob-backed SQLite; Vercel multi-instance cache made staff sessions and tickets unreliable
+- Provisioned Neon Postgres (free) via Vercel; app uses DATABASE_URL on Vercel and local SQLite without it
+- Live API check -> 17/17 (chat, guardrails, tickets, staff reply)
+- Live UI check at 375 -> 6/6 (answers, clinic-file label, staff dashboard, no horizontal overflow)
+- Local suites after the DB adapter: security 46, staff 25, samples 29, persistence 6, contrast 26, e2e 20
+- Staff login is staff; password is in the git-ignored server/.deploy-credentials.txt (not printed)
