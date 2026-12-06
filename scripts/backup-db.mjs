@@ -8,7 +8,10 @@ const dataDir =
   process.env.DATA_DIR || join(__dirname, "..", "server", "data");
 const dbPath = join(dataDir, "clinic.db");
 const backupDir =
-  process.env.BACKUP_DIR || join(__dirname, "..", "backups");
+  process.env.BACKUP_DIR ||
+  (process.env.DATA_DIR
+    ? join(process.env.DATA_DIR, "backups")
+    : join(__dirname, "..", "backups"));
 const keep = Number(process.env.BACKUP_KEEP || 7);
 
 mkdirSync(backupDir, { recursive: true });

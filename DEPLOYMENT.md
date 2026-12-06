@@ -83,7 +83,8 @@ On the Render instance (Shell tab), from this folder with `DATA_DIR` set:
 npm run backup
 ```
 
-This uses SQLite `VACUUM INTO` to write `backups/clinic-<timestamp>.db` and keeps the last 7.
+This uses SQLite `VACUUM INTO` to write `$DATA_DIR/backups/clinic-<timestamp>.db` (for example
+`/var/data/backups/...`, which is on the persistent disk) and keeps the last 7.
 Download the file from the disk, or copy it off the instance.
 
 Restore:
