@@ -1,0 +1,30 @@
+{
+  "name": "dental-clinic",
+  "version": "0.1.0",
+  "private": true,
+  "workspaces": [
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev": "concurrently -n server,client -c blue,green \"npm:dev:server\" \"npm:dev:client\"",
+    "dev:server": "npm run dev --workspace server",
+    "dev:client": "npm run dev --workspace client",
+    "build": "npm run build --workspace client",
+    "start": "npm run start --workspace server",
+    "backup": "node scripts/backup-db.mjs",
+    "hash-password": "node scripts/hash-password.mjs",
+    "test:samples": "node scripts/sample-questions.mjs",
+    "test:security": "node scripts/security-tests.mjs",
+    "test:staff": "node scripts/verify-phase2.mjs",
+    "test:persistence": "node scripts/persistence-test.mjs",
+    "test:browser": "node scripts/e2e-browser.mjs",
+    "test:contrast": "node scripts/contrast-check.mjs"
+  },
+  "devDependencies": {
+    "concurrently": "^9.1.2"
+  },
+  "overrides": {
+    "rollup": "npm:@rollup/wasm-node@^4.70.0"
+  }
+}

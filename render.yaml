@@ -1,0 +1,33 @@
+# Render Blueprint for the Dental Clinic AI Receptionist.
+# Persistent disks require a paid instance type; check Render pricing.
+services:
+  - type: web
+    name: bright-roots-dental
+    runtime: node
+    plan: starter
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: PORT
+        value: "10000"
+      - key: TRUST_PROXY
+        value: "true"
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: DATA_DIR
+        value: /var/data
+      - key: SESSION_TTL_HOURS
+        value: "8"
+      - key: STAFF_USERNAME
+        value: staff
+      - key: STAFF_PASSWORD_HASH
+        sync: false
+    disk:
+      name: clinic-data
+      mountPath: /var/data
+      sizeGB: 1
