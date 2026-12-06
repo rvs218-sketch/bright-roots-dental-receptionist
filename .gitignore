@@ -10,3 +10,6 @@ backups/
 .deploy-credentials.txt
 .vercel
 !.env.example
+
+.vercel
+.env*
