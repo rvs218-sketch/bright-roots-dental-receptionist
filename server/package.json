@@ -9,8 +9,8 @@
     "start": "node --env-file-if-exists=.env src/index.js"
   },
   "dependencies": {
-    "@libsql/client": "^0.18.0",
     "cors": "^2.8.5",
-    "express": "^4.21.2"
+    "express": "^4.21.2",
+    "pg": "^8.23.1"
   }
 }

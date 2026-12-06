@@ -259,10 +259,10 @@ app.post(
     if (result.ticket) {
       const inserted = await db
         .prepare(
-          "INSERT INTO tickets (session_id, question, status) VALUES (?, ?, ?)",
+          "INSERT INTO tickets (session_id, question, status) VALUES (?, ?, ?) RETURNING id",
         )
-        .run(sessionId, result.ticket.question, result.ticket.status);
-      ticketId = Number(inserted.lastInsertRowid);
+        .get(sessionId, result.ticket.question, result.ticket.status);
+      ticketId = Number(inserted.id);
     }
 
     await insertMessage(
@@ -408,7 +408,7 @@ app.post(
     await insertMessage(ticket.session_id, "staff", message, "staff", id);
     await db
       .prepare(
-        "UPDATE tickets SET status = 'resolved', updated_at = datetime('now'), resolved_at = datetime('now') WHERE id = ?",
+        "UPDATE tickets SET status = 'resolved', updated_at = CURRENT_TIMESTAMP, resolved_at = CURRENT_TIMESTAMP WHERE id = ?",
       )
       .run(id);
 
@@ -441,7 +441,7 @@ app.patch(
     await db
       .prepare(
         `UPDATE tickets
-         SET status = ?, updated_at = datetime('now'), resolved_at = CASE WHEN ? = 'resolved' THEN datetime('now') ELSE NULL END
+         SET status = ?, updated_at = CURRENT_TIMESTAMP, resolved_at = CASE WHEN ? = 'resolved' THEN CURRENT_TIMESTAMP ELSE NULL END
          WHERE id = ?`,
       )
       .run(status, status, id);
