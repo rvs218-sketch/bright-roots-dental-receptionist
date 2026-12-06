@@ -28,7 +28,7 @@ export function hashToken(token) {
   return createHash("sha256").update(token).digest("hex");
 }
 
-export function seedStaff() {
+export async function seedStaff() {
   const username = process.env.STAFF_USERNAME;
   const configuredHash = process.env.STAFF_PASSWORD_HASH;
   const plain = process.env.STAFF_PASSWORD;
@@ -43,24 +43,23 @@ export function seedStaff() {
     return;
   }
 
-  const existing = db
+  const existing = await db
     .prepare("SELECT id FROM staff WHERE username = ?")
     .get(username);
 
   if (existing) {
-    db.prepare("UPDATE staff SET password_hash = ? WHERE id = ?").run(
-      passwordHash,
-      existing.id,
-    );
+    await db
+      .prepare("UPDATE staff SET password_hash = ? WHERE id = ?")
+      .run(passwordHash, existing.id);
   } else {
-    db.prepare(
-      "INSERT INTO staff (username, password_hash) VALUES (?, ?)",
-    ).run(username, passwordHash);
+    await db
+      .prepare("INSERT INTO staff (username, password_hash) VALUES (?, ?)")
+      .run(username, passwordHash);
   }
 }
 
-export function authenticateStaff(username, password) {
-  const staff = db
+export async function authenticateStaff(username, password) {
+  const staff = await db
     .prepare("SELECT id, username, password_hash FROM staff WHERE username = ?")
     .get(username);
   if (!staff) return null;
@@ -68,22 +67,24 @@ export function authenticateStaff(username, password) {
   return { id: staff.id, username: staff.username };
 }
 
-export function createStaffSession(staffId) {
-  cleanupStaffSessions();
+export async function createStaffSession(staffId) {
+  await cleanupStaffSessions();
   const token = randomBytes(32).toString("hex");
   const sessionId = hashToken(token);
   const now = Date.now();
   const expiresAt = now + SESSION_TTL_MS;
-  db.prepare(
-    "INSERT INTO staff_sessions (id, staff_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
-  ).run(sessionId, staffId, now, expiresAt);
+  await db
+    .prepare(
+      "INSERT INTO staff_sessions (id, staff_id, created_at, expires_at) VALUES (?, ?, ?, ?)",
+    )
+    .run(sessionId, staffId, now, expiresAt);
   return { token, expiresAt, maxAgeSeconds: Math.floor(SESSION_TTL_MS / 1000) };
 }
 
-export function getStaffBySession(token) {
+export async function getStaffBySession(token) {
   if (!token) return null;
   const sessionId = hashToken(token);
-  const row = db
+  const row = await db
     .prepare(
       `SELECT s.id, s.expires_at, u.id AS staff_id, u.username
        FROM staff_sessions s
@@ -94,7 +95,7 @@ export function getStaffBySession(token) {
 
   if (!row) return null;
   if (Number(row.expires_at) <= Date.now()) {
-    db.prepare("DELETE FROM staff_sessions WHERE id = ?").run(sessionId);
+    await db.prepare("DELETE FROM staff_sessions WHERE id = ?").run(sessionId);
     return null;
   }
   return {
@@ -104,13 +105,17 @@ export function getStaffBySession(token) {
   };
 }
 
-export function destroyStaffSession(token) {
+export async function destroyStaffSession(token) {
   if (!token) return;
-  db.prepare("DELETE FROM staff_sessions WHERE id = ?").run(hashToken(token));
+  await db
+    .prepare("DELETE FROM staff_sessions WHERE id = ?")
+    .run(hashToken(token));
 }
 
-export function cleanupStaffSessions() {
-  db.prepare("DELETE FROM staff_sessions WHERE expires_at <= ?").run(Date.now());
+export async function cleanupStaffSessions() {
+  await db
+    .prepare("DELETE FROM staff_sessions WHERE expires_at <= ?")
+    .run(Date.now());
 }
 
 export { SESSION_TTL_HOURS };

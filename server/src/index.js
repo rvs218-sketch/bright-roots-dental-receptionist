@@ -1,10 +1,9 @@
 import express from "express";
 import cors from "cors";
-import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { db, persistDb } from "./db.js";
+import { db } from "./db.js";
 import { handleMessage } from "./engine.js";
 import {
   authenticateStaff,
@@ -29,6 +28,10 @@ if (process.env.TRUST_PROXY === "true" || process.env.NODE_ENV === "production")
   app.set("trust proxy", 1);
 }
 app.disable("x-powered-by");
+
+function asyncHandler(fn) {
+  return (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+}
 
 app.use((req, res, next) => {
   res.setHeader("X-Content-Type-Options", "nosniff");
@@ -60,8 +63,7 @@ if (existsSync(clientDist)) {
   app.use(express.static(clientDist));
 }
 
-seedStaff();
-await persistDb();
+await seedStaff();
 
 function useSecureCookie() {
   if (process.env.COOKIE_SECURE === "false") return false;
@@ -112,15 +114,15 @@ function readText(value, max) {
   return text;
 }
 
-function requireStaff(req, res, next) {
+const requireStaff = asyncHandler(async (req, res, next) => {
   const token = readCookie(req, "staff_session");
-  const staff = getStaffBySession(token);
+  const staff = await getStaffBySession(token);
   if (!staff) {
     return res.status(401).json({ error: "authentication required" });
   }
   req.staff = staff;
   next();
-}
+});
 
 function sameOrigin(req, res, next) {
   const origin = req.get("origin");
@@ -174,236 +176,279 @@ function clearFailedLogins(req) {
   loginHits.delete(loginKey(req));
 }
 
-function authorizePatientSession(sessionId, token, { create }) {
+async function authorizePatientSession(sessionId, token, { create }) {
   const tokenHash = hashToken(token);
-  const row = db
+  const row = await db
     .prepare("SELECT token_hash FROM sessions WHERE id = ?")
     .get(sessionId);
 
   if (!row) {
     if (!create) return false;
-    db.prepare("INSERT INTO sessions (id, token_hash) VALUES (?, ?)").run(
-      sessionId,
-      tokenHash,
-    );
+    await db
+      .prepare("INSERT INTO sessions (id, token_hash) VALUES (?, ?)")
+      .run(sessionId, tokenHash);
     return true;
   }
 
   if (!row.token_hash) {
-    db.prepare("UPDATE sessions SET token_hash = ? WHERE id = ?").run(
-      tokenHash,
-      sessionId,
-    );
+    await db
+      .prepare("UPDATE sessions SET token_hash = ? WHERE id = ?")
+      .run(tokenHash, sessionId);
     return true;
   }
 
   return row.token_hash === tokenHash;
 }
 
-function insertMessage(sessionId, role, content, source, ticketId) {
-  db.prepare(
-    "INSERT INTO messages (session_id, role, content, source, ticket_id) VALUES (?, ?, ?, ?, ?)",
-  ).run(sessionId, role, content, source ?? null, ticketId ?? null);
+async function insertMessage(sessionId, role, content, source, ticketId) {
+  await db
+    .prepare(
+      "INSERT INTO messages (session_id, role, content, source, ticket_id) VALUES (?, ?, ?, ?, ?)",
+    )
+    .run(sessionId, role, content, source ?? null, ticketId ?? null);
 }
 
-app.get("/api/health", (_req, res) => {
-  try {
-    db.prepare("SELECT 1").get();
+app.get(
+  "/api/health",
+  asyncHandler(async (_req, res) => {
+    try {
+      await db.prepare("SELECT 1").get();
+      res.json({
+        ok: true,
+        service: "dental-clinic-api",
+        time: new Date().toISOString(),
+      });
+    } catch {
+      res.status(503).json({ ok: false, service: "dental-clinic-api" });
+    }
+  }),
+);
+
+app.post(
+  "/api/chat",
+  asyncHandler(async (req, res) => {
+    const sessionId =
+      typeof req.body?.sessionId === "string" ? req.body.sessionId : "";
+    const sessionToken =
+      req.get("x-session-token") || req.body?.sessionToken || "";
+    const message = readText(req.body?.message, 2000);
+
+    if (!isValidSessionId(sessionId)) {
+      return res.status(400).json({ error: "invalid session id" });
+    }
+    if (!sessionToken) {
+      return res.status(401).json({ error: "session token required" });
+    }
+    if (!isValidToken(sessionToken)) {
+      return res.status(400).json({ error: "invalid session token" });
+    }
+    if (!message) {
+      return res
+        .status(400)
+        .json({ error: "message is required (1-2000 chars)" });
+    }
+    if (!(await authorizePatientSession(sessionId, sessionToken, { create: true }))) {
+      return res.status(403).json({ error: "invalid session token" });
+    }
+
+    await insertMessage(sessionId, "patient", message, null, null);
+
+    const result = await handleMessage(message);
+
+    let ticketId = null;
+    if (result.ticket) {
+      const inserted = await db
+        .prepare(
+          "INSERT INTO tickets (session_id, question, status) VALUES (?, ?, ?)",
+        )
+        .run(sessionId, result.ticket.question, result.ticket.status);
+      ticketId = Number(inserted.lastInsertRowid);
+    }
+
+    await insertMessage(
+      sessionId,
+      "assistant",
+      result.reply,
+      result.source,
+      ticketId,
+    );
+
+    res.json({
+      sessionId,
+      reply: result.reply,
+      source: result.source,
+      ticketId,
+      status: result.ticket?.status ?? null,
+    });
+  }),
+);
+
+app.get(
+  "/api/conversations/:sessionId/messages",
+  asyncHandler(async (req, res) => {
+    const sessionId = req.params.sessionId;
+    const sessionToken = req.get("x-session-token") || "";
+
+    if (!isValidSessionId(sessionId)) {
+      return res.status(400).json({ error: "invalid session id" });
+    }
+    if (!sessionToken) {
+      return res.status(401).json({ error: "session token required" });
+    }
+    if (!isValidToken(sessionToken)) {
+      return res.status(400).json({ error: "invalid session token" });
+    }
+    if (!(await authorizePatientSession(sessionId, sessionToken, { create: true }))) {
+      return res.status(403).json({ error: "invalid session token" });
+    }
+
+    const rows = await db
+      .prepare(
+        "SELECT id, role, content, source, ticket_id, created_at FROM messages WHERE session_id = ? ORDER BY id ASC",
+      )
+      .all(sessionId);
+    res.json({ messages: rows });
+  }),
+);
+
+app.post(
+  "/api/staff/login",
+  sameOrigin,
+  loginRateLimit,
+  asyncHandler(async (req, res) => {
+    const username = readText(req.body?.username, 100);
+    const password =
+      typeof req.body?.password === "string" && req.body.password.length <= 200
+        ? req.body.password
+        : "";
+
+    if (!username || !password) {
+      return res.status(400).json({ error: "username and password required" });
+    }
+
+    const staff = await authenticateStaff(username, password);
+    if (!staff) {
+      recordFailedLogin(req);
+      return res.status(401).json({ error: "invalid credentials" });
+    }
+
+    clearFailedLogins(req);
+    const session = await createStaffSession(staff.id);
+    setStaffCookie(res, session.token, session.maxAgeSeconds);
     res.json({
       ok: true,
-      service: "dental-clinic-api",
-      time: new Date().toISOString(),
+      username: staff.username,
+      expiresAt: new Date(session.expiresAt).toISOString(),
     });
-  } catch {
-    res.status(503).json({ ok: false, service: "dental-clinic-api" });
-  }
-});
+  }),
+);
 
-app.post("/api/chat", async (req, res) => {
-  const sessionId =
-    typeof req.body?.sessionId === "string" ? req.body.sessionId : "";
-  const sessionToken =
-    req.get("x-session-token") || req.body?.sessionToken || "";
-  const message = readText(req.body?.message, 2000);
-
-  if (!isValidSessionId(sessionId)) {
-    return res.status(400).json({ error: "invalid session id" });
-  }
-  if (!sessionToken) {
-    return res.status(401).json({ error: "session token required" });
-  }
-  if (!isValidToken(sessionToken)) {
-    return res.status(400).json({ error: "invalid session token" });
-  }
-  if (!message) {
-    return res.status(400).json({ error: "message is required (1-2000 chars)" });
-  }
-  if (!authorizePatientSession(sessionId, sessionToken, { create: true })) {
-    return res.status(403).json({ error: "invalid session token" });
-  }
-
-  insertMessage(sessionId, "patient", message, null, null);
-
-  const result = await handleMessage(message);
-
-  let ticketId = null;
-  if (result.ticket) {
-    const inserted = db
-      .prepare("INSERT INTO tickets (session_id, question, status) VALUES (?, ?, ?)")
-      .run(sessionId, result.ticket.question, result.ticket.status);
-    ticketId = Number(inserted.lastInsertRowid);
-  }
-
-  insertMessage(sessionId, "assistant", result.reply, result.source, ticketId);
-  await persistDb();
-
-  res.json({
-    sessionId,
-    reply: result.reply,
-    source: result.source,
-    ticketId,
-    status: result.ticket?.status ?? null,
-  });
-});
-
-app.get("/api/conversations/:sessionId/messages", (req, res) => {
-  const sessionId = req.params.sessionId;
-  const sessionToken = req.get("x-session-token") || "";
-
-  if (!isValidSessionId(sessionId)) {
-    return res.status(400).json({ error: "invalid session id" });
-  }
-  if (!sessionToken) {
-    return res.status(401).json({ error: "session token required" });
-  }
-  if (!isValidToken(sessionToken)) {
-    return res.status(400).json({ error: "invalid session token" });
-  }
-  if (!authorizePatientSession(sessionId, sessionToken, { create: true })) {
-    return res.status(403).json({ error: "invalid session token" });
-  }
-
-  const rows = db
-    .prepare(
-      "SELECT id, role, content, source, ticket_id, created_at FROM messages WHERE session_id = ? ORDER BY id ASC",
-    )
-    .all(sessionId);
-  res.json({ messages: rows });
-});
-
-app.post("/api/staff/login", sameOrigin, loginRateLimit, async (req, res) => {
-  const username = readText(req.body?.username, 100);
-  const password =
-    typeof req.body?.password === "string" && req.body.password.length <= 200
-      ? req.body.password
-      : "";
-
-  if (!username || !password) {
-    return res.status(400).json({ error: "username and password required" });
-  }
-
-  const staff = authenticateStaff(username, password);
-  if (!staff) {
-    recordFailedLogin(req);
-    return res.status(401).json({ error: "invalid credentials" });
-  }
-
-  clearFailedLogins(req);
-  const session = createStaffSession(staff.id);
-  setStaffCookie(res, session.token, session.maxAgeSeconds);
-  await persistDb();
-  res.json({
-    ok: true,
-    username: staff.username,
-    expiresAt: new Date(session.expiresAt).toISOString(),
-  });
-});
-
-app.post("/api/staff/logout", sameOrigin, async (req, res) => {
-  const token = readCookie(req, "staff_session");
-  destroyStaffSession(token);
-  clearStaffCookie(res);
-  await persistDb();
-  res.json({ ok: true });
-});
+app.post(
+  "/api/staff/logout",
+  sameOrigin,
+  asyncHandler(async (req, res) => {
+    const token = readCookie(req, "staff_session");
+    await destroyStaffSession(token);
+    clearStaffCookie(res);
+    res.json({ ok: true });
+  }),
+);
 
 app.get("/api/staff/me", requireStaff, (req, res) => {
   res.json({ ok: true, username: req.staff.username });
 });
 
-app.get("/api/tickets", requireStaff, (_req, res) => {
-  const tickets = db
-    .prepare(
-      `SELECT id, session_id, question, status, created_at, updated_at, resolved_at
-       FROM tickets
-       ORDER BY CASE status WHEN 'urgent' THEN 0 WHEN 'needs human' THEN 1 ELSE 2 END, id DESC`,
-    )
-    .all();
+app.get(
+  "/api/tickets",
+  requireStaff,
+  asyncHandler(async (_req, res) => {
+    const tickets = await db
+      .prepare(
+        `SELECT id, session_id, question, status, created_at, updated_at, resolved_at
+         FROM tickets
+         ORDER BY CASE status WHEN 'urgent' THEN 0 WHEN 'needs human' THEN 1 ELSE 2 END, id DESC`,
+      )
+      .all();
 
-  const replyStmt = db.prepare(
-    "SELECT id, content, created_at FROM messages WHERE ticket_id = ? AND role = 'staff' ORDER BY id ASC",
-  );
+    const replyStmt = db.prepare(
+      "SELECT id, content, created_at FROM messages WHERE ticket_id = ? AND role = 'staff' ORDER BY id ASC",
+    );
 
-  res.json({
-    tickets: tickets.map((ticket) => ({
-      ...ticket,
-      staffReplies: replyStmt.all(ticket.id),
-    })),
-  });
-});
+    const withReplies = await Promise.all(
+      tickets.map(async (ticket) => ({
+        ...ticket,
+        staffReplies: await replyStmt.all(ticket.id),
+      })),
+    );
 
-app.post("/api/tickets/:id/reply", requireStaff, sameOrigin, async (req, res) => {
-  const id = Number(req.params.id);
-  const message = readText(req.body?.message, 2000);
+    res.json({ tickets: withReplies });
+  }),
+);
 
-  if (!Number.isInteger(id) || id <= 0) {
-    return res.status(400).json({ error: "invalid ticket id" });
-  }
-  if (!message) {
-    return res.status(400).json({ error: "reply is required (1-2000 chars)" });
-  }
+app.post(
+  "/api/tickets/:id/reply",
+  requireStaff,
+  sameOrigin,
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    const message = readText(req.body?.message, 2000);
 
-  const ticket = db.prepare("SELECT * FROM tickets WHERE id = ?").get(id);
-  if (!ticket) {
-    return res.status(404).json({ error: "ticket not found" });
-  }
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: "invalid ticket id" });
+    }
+    if (!message) {
+      return res.status(400).json({ error: "reply is required (1-2000 chars)" });
+    }
 
-  insertMessage(ticket.session_id, "staff", message, "staff", id);
-  db.prepare(
-    "UPDATE tickets SET status = 'resolved', updated_at = datetime('now'), resolved_at = datetime('now') WHERE id = ?",
-  ).run(id);
+    const ticket = await db.prepare("SELECT * FROM tickets WHERE id = ?").get(id);
+    if (!ticket) {
+      return res.status(404).json({ error: "ticket not found" });
+    }
 
-  await persistDb();
-  res.json({ ok: true, ticketId: id, status: "resolved" });
-});
+    await insertMessage(ticket.session_id, "staff", message, "staff", id);
+    await db
+      .prepare(
+        "UPDATE tickets SET status = 'resolved', updated_at = datetime('now'), resolved_at = datetime('now') WHERE id = ?",
+      )
+      .run(id);
 
-app.patch("/api/tickets/:id", requireStaff, sameOrigin, async (req, res) => {
-  const id = Number(req.params.id);
-  const status = req.body?.status;
+    res.json({ ok: true, ticketId: id, status: "resolved" });
+  }),
+);
 
-  if (!Number.isInteger(id) || id <= 0) {
-    return res.status(400).json({ error: "invalid ticket id" });
-  }
-  if (!STATUSES.includes(status)) {
-    return res
-      .status(400)
-      .json({ error: `status must be one of: ${STATUSES.join(", ")}` });
-  }
+app.patch(
+  "/api/tickets/:id",
+  requireStaff,
+  sameOrigin,
+  asyncHandler(async (req, res) => {
+    const id = Number(req.params.id);
+    const status = req.body?.status;
 
-  const ticket = db.prepare("SELECT id FROM tickets WHERE id = ?").get(id);
-  if (!ticket) {
-    return res.status(404).json({ error: "ticket not found" });
-  }
+    if (!Number.isInteger(id) || id <= 0) {
+      return res.status(400).json({ error: "invalid ticket id" });
+    }
+    if (!STATUSES.includes(status)) {
+      return res
+        .status(400)
+        .json({ error: `status must be one of: ${STATUSES.join(", ")}` });
+    }
 
-  db.prepare(
-    `UPDATE tickets
-     SET status = ?, updated_at = datetime('now'), resolved_at = CASE WHEN ? = 'resolved' THEN datetime('now') ELSE NULL END
-     WHERE id = ?`,
-  ).run(status, status, id);
+    const ticket = await db.prepare("SELECT id FROM tickets WHERE id = ?").get(id);
+    if (!ticket) {
+      return res.status(404).json({ error: "ticket not found" });
+    }
 
-  await persistDb();
-  res.json({ ok: true, ticketId: id, status });
-});
+    await db
+      .prepare(
+        `UPDATE tickets
+         SET status = ?, updated_at = datetime('now'), resolved_at = CASE WHEN ? = 'resolved' THEN datetime('now') ELSE NULL END
+         WHERE id = ?`,
+      )
+      .run(status, status, id);
+
+    res.json({ ok: true, ticketId: id, status });
+  }),
+);
 
 app.use("/api", (_req, res) => {
   res.status(404).json({ error: "not found" });

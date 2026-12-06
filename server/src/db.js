@@ -1,37 +1,29 @@
 import { DatabaseSync } from "node:sqlite";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { get, put } from "@vercel/blob";
+import { createClient } from "@libsql/client/web";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
-const useBlob = Boolean(
-  process.env.BLOB_STORE_ID || process.env.BLOB_READ_WRITE_TOKEN,
-);
-const dataDir =
-  process.env.DATA_DIR || (useBlob ? "/tmp/clinic-data" : join(__dirname, "..", "data"));
+const tursoUrl = process.env.TURSO_DATABASE_URL;
+const isRemote = Boolean(tursoUrl);
+const dataDir = process.env.DATA_DIR || join(__dirname, "..", "data");
 const dbPath = join(dataDir, "clinic.db");
-const BLOB_NAME = "clinic.db";
 
-mkdirSync(dataDir, { recursive: true });
+let localDb = null;
+let remote = null;
 
-async function restoreFromBlob() {
-  if (!useBlob) return;
-  try {
-    const result = await get(BLOB_NAME, { access: "private", useCache: false });
-    if (!result?.stream) return;
-    const buffer = Buffer.from(await new Response(result.stream).arrayBuffer());
-    if (buffer.length > 0) writeFileSync(dbPath, buffer);
-  } catch (error) {
-    console.warn("[db] Blob restore failed:", error?.message || error);
-  }
+if (isRemote) {
+  remote = createClient({
+    url: tursoUrl,
+    authToken: process.env.TURSO_AUTH_TOKEN,
+  });
+} else {
+  mkdirSync(dataDir, { recursive: true });
+  localDb = new DatabaseSync(dbPath);
 }
 
-await restoreFromBlob();
-
-export const db = new DatabaseSync(dbPath);
-
-db.exec(`
+const SCHEMA = `
   CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     created_at TEXT NOT NULL DEFAULT (datetime('now'))
@@ -70,24 +62,72 @@ db.exec(`
     created_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL
   );
-`);
+`;
 
-// Migration: patient session tokens (one patient cannot read another's chat).
-const sessionColumns = db.prepare("PRAGMA table_info(sessions)").all();
-if (!sessionColumns.some((column) => column.name === "token_hash")) {
-  db.exec("ALTER TABLE sessions ADD COLUMN token_hash TEXT");
+function normalize(value) {
+  return typeof value === "bigint" ? Number(value) : value;
 }
 
-export async function persistDb() {
-  if (!useBlob) return;
-  try {
-    await put(BLOB_NAME, readFileSync(dbPath), {
-      access: "private",
-      addRandomSuffix: false,
-      allowOverwrite: true,
-      contentType: "application/octet-stream",
-    });
-  } catch (error) {
-    console.warn("[db] Blob persist failed:", error?.message || error);
+async function execStatements(sql) {
+  if (isRemote) {
+    const statements = sql
+      .split(";")
+      .map((statement) => statement.trim())
+      .filter(Boolean);
+    for (const statement of statements) {
+      await remote.execute(statement);
+    }
+    return;
   }
+  localDb.exec(sql);
 }
+
+await execStatements(SCHEMA);
+
+const sessionColumns = isRemote
+  ? (await remote.execute("PRAGMA table_info(sessions)")).rows
+  : localDb.prepare("PRAGMA table_info(sessions)").all();
+
+if (!sessionColumns.some((column) => column.name === "token_hash")) {
+  await execStatements("ALTER TABLE sessions ADD COLUMN token_hash TEXT;");
+}
+
+export const db = {
+  prepare(sql) {
+    return {
+      async get(...args) {
+        if (isRemote) {
+          const result = await remote.execute({ sql, args });
+          return result.rows[0] ?? null;
+        }
+        return localDb.prepare(sql).get(...args) ?? null;
+      },
+      async all(...args) {
+        if (isRemote) {
+          const result = await remote.execute({ sql, args });
+          return result.rows;
+        }
+        return localDb.prepare(sql).all(...args);
+      },
+      async run(...args) {
+        if (isRemote) {
+          const result = await remote.execute({ sql, args });
+          return {
+            changes: normalize(result.rowsAffected),
+            lastInsertRowid: normalize(result.lastInsertRowid),
+          };
+        }
+        const result = localDb.prepare(sql).run(...args);
+        return {
+          changes: normalize(result.changes),
+          lastInsertRowid: normalize(result.lastInsertRowid),
+        };
+      },
+    };
+  },
+  async exec(sql) {
+    await execStatements(sql);
+  },
+};
+
+export { isRemote };
