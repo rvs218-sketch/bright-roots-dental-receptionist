@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { db } from "./db.js";
+import { db, persistDb } from "./db.js";
 import { handleMessage } from "./engine.js";
 import {
   authenticateStaff,
@@ -61,6 +61,7 @@ if (existsSync(clientDist)) {
 }
 
 seedStaff();
+await persistDb();
 
 function useSecureCookie() {
   if (process.env.COOKIE_SECURE === "false") return false;
@@ -254,6 +255,7 @@ app.post("/api/chat", async (req, res) => {
   }
 
   insertMessage(sessionId, "assistant", result.reply, result.source, ticketId);
+  await persistDb();
 
   res.json({
     sessionId,
@@ -289,7 +291,7 @@ app.get("/api/conversations/:sessionId/messages", (req, res) => {
   res.json({ messages: rows });
 });
 
-app.post("/api/staff/login", sameOrigin, loginRateLimit, (req, res) => {
+app.post("/api/staff/login", sameOrigin, loginRateLimit, async (req, res) => {
   const username = readText(req.body?.username, 100);
   const password =
     typeof req.body?.password === "string" && req.body.password.length <= 200
@@ -309,6 +311,7 @@ app.post("/api/staff/login", sameOrigin, loginRateLimit, (req, res) => {
   clearFailedLogins(req);
   const session = createStaffSession(staff.id);
   setStaffCookie(res, session.token, session.maxAgeSeconds);
+  await persistDb();
   res.json({
     ok: true,
     username: staff.username,
@@ -316,10 +319,11 @@ app.post("/api/staff/login", sameOrigin, loginRateLimit, (req, res) => {
   });
 });
 
-app.post("/api/staff/logout", sameOrigin, (req, res) => {
+app.post("/api/staff/logout", sameOrigin, async (req, res) => {
   const token = readCookie(req, "staff_session");
   destroyStaffSession(token);
   clearStaffCookie(res);
+  await persistDb();
   res.json({ ok: true });
 });
 
@@ -348,7 +352,7 @@ app.get("/api/tickets", requireStaff, (_req, res) => {
   });
 });
 
-app.post("/api/tickets/:id/reply", requireStaff, sameOrigin, (req, res) => {
+app.post("/api/tickets/:id/reply", requireStaff, sameOrigin, async (req, res) => {
   const id = Number(req.params.id);
   const message = readText(req.body?.message, 2000);
 
@@ -369,10 +373,11 @@ app.post("/api/tickets/:id/reply", requireStaff, sameOrigin, (req, res) => {
     "UPDATE tickets SET status = 'resolved', updated_at = datetime('now'), resolved_at = datetime('now') WHERE id = ?",
   ).run(id);
 
+  await persistDb();
   res.json({ ok: true, ticketId: id, status: "resolved" });
 });
 
-app.patch("/api/tickets/:id", requireStaff, sameOrigin, (req, res) => {
+app.patch("/api/tickets/:id", requireStaff, sameOrigin, async (req, res) => {
   const id = Number(req.params.id);
   const status = req.body?.status;
 
@@ -396,6 +401,7 @@ app.patch("/api/tickets/:id", requireStaff, sameOrigin, (req, res) => {
      WHERE id = ?`,
   ).run(status, status, id);
 
+  await persistDb();
   res.json({ ok: true, ticketId: id, status });
 });
 
@@ -426,6 +432,10 @@ app.use((err, _req, res, next) => {
   res.status(500).json({ error: "server error" });
 });
 
-app.listen(PORT, HOST, () => {
-  console.log(`API listening on http://${HOST}:${PORT}`);
-});
+export { app };
+
+if (!process.env.VERCEL) {
+  app.listen(PORT, HOST, () => {
+    console.log(`API listening on http://${HOST}:${PORT}`);
+  });
+}
